@@ -8,11 +8,11 @@
 # A post-commit hook must never fail the commit it follows.
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+bash "$ROOT/scripts/memory/is_enabled.sh" || exit 0
 CAPTURE="$ROOT/scripts/memory/capture_stage.sh"
 [ -x "$CAPTURE" ] || exit 0
 
-# Skip when the harness is under an emergency bypass; the gate records that
-# separately and an incident commit should not be slowed down.
+# An incident commit should not be slowed down.
 if [ -f "$ROOT/.claude/hooks/emergency_state.sh" ]; then
     # shellcheck source=/dev/null
     source "$ROOT/.claude/hooks/emergency_state.sh"

@@ -4,20 +4,25 @@ on:
   pull_request:
     branches: [ main, master, staging, develop ]
 
+permissions:
+  contents: read
+
 jobs:
   spec-compliance:
     runs-on: ubuntu-latest
 
     steps:
     - name: Checkout Code
-      uses: actions/checkout@v3
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       with:
+        persist-credentials: false
         fetch-depth: 0
 
     - name: Run Specification Verification
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
       run: |
-        chmod +x .specify/scripts/bash/check-prerequisites.sh
-        chmod +x .specify/scripts/bash/common.sh
-        
-        # Verify spec prerequisites on active branch
-        bash .specify/scripts/bash/check-prerequisites.sh --require-tasks
+        set -euo pipefail
+        # Validate the candidate using trusted scripts, not executable files from the PR.
+        git archive "$BASE" .specify/scripts/bash | tar -x -C "$RUNNER_TEMP"
+        bash "$RUNNER_TEMP/.specify/scripts/bash/check-prerequisites.sh" --require-tasks

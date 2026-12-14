@@ -3,6 +3,8 @@
 # Stage evaluated by 'make mem-check'. Override with: make mem-check STAGE=merge
 STAGE ?= push
 
+.PHONY: security-plan security-staged security-file security-audit
+
 .PHONY: init-harness dev-check spec-new test clean sonar-check lint-nginx smoke-test validate-enums hotfix emergency-clear rollback mem-context mem-check mem-capture mem-doctor mem-ingest lanes web-guidance help
 
 help:
@@ -18,13 +20,13 @@ help:
 	@echo "  make validate-enums - [NEW] Run code enums vs database values validator"
 	@echo "  make hotfix         - [NEW] Declare and organize structured emergency hotfix"
 	@echo "  make emergency-clear- [NEW] Clear the emergency bypass and re-arm all gates"
-	@echo "  make mem-context    - [NEW] Show what the project already remembers"
-	@echo "  make mem-check      - [NEW] Verify the memory quota for the current branch"
-	@echo "  make mem-capture    - [NEW] Capture the memory states derivable right now"
-	@echo "  make mem-doctor     - [NEW] Diagnose the Engram memory subsystem"
-	@echo "  make mem-ingest     - [NEW] Ingest a CI outcome artifact into local memory"
+	@echo "  make mem-check      - Optional Engram diagnostic (off by default; never required)"
 	@echo "  make rollback       - [NEW] List rollback safe points or revert changes"
 	@echo "  make lanes          - [NEW] Show which CI/deploy lanes your branch touches"
+	@echo "  make security-plan  - Preview security scope of BASE..HEAD; no scanners"
+	@echo "  make security-staged - Preview the staged security scope"
+	@echo "  make security-file FILE=path - Inspect a download before using it"
+	@echo "  make security-audit - Run applicable scanners locally, not a CI verdict"
 	@echo "  make web-guidance   - [NEW] Install the Modern Web Guidance skill (web UI projects)"
 	@echo "  make sonar-check    - Execute local SonarQube scanner & Quality Gate check"
 	@echo "  make clean          - Run smart cleanup of temporary log and backup files"
@@ -64,6 +66,8 @@ hotfix:
 	@chmod +x scripts/deployment/emergency_hotfix.sh
 	@bash scripts/deployment/emergency_hotfix.sh crear
 
+# Do not start or probe a memory service during normal development.
+ifeq ($(and $(filter mem-%,$(MAKECMDGOALS)),$(shell bash scripts/memory/is_enabled.sh && echo yes)),yes)
 mem-context:
 	@bash -c 'source scripts/memory/engram_client.sh && mem_ensure_daemon && mem_context | jq .'
 
@@ -82,6 +86,10 @@ mem-doctor:
 
 mem-ingest:
 	@bash scripts/memory/ingest_ci_outcome.sh $(ARTIFACT)
+else
+mem-context mem-check mem-capture mem-doctor mem-ingest:
+	@echo "Engram: DISABLED. No memory operation performed."
+endif
 
 emergency-clear:
 	@chmod +x scripts/deployment/emergency_hotfix.sh
@@ -93,6 +101,20 @@ rollback:
 
 # BASE is the ref your branch is compared against. Override: make lanes BASE=origin/develop
 BASE ?= origin/main
+
+security-plan security-audit: export BASE := $(value BASE)
+security-plan:
+	@python3 -I scripts/harness/security_audit.py plan --base "$$BASE"
+
+security-staged:
+	@python3 -I scripts/harness/security_audit.py plan --index
+
+security-audit:
+	@python3 -I scripts/harness/security_audit.py audit --base "$$BASE"
+
+security-file: export FILE := $(value FILE)
+security-file:
+	@python3 -I scripts/harness/security_audit.py file
 
 lanes:
 	@echo "CI lanes:"

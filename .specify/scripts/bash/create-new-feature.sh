@@ -19,7 +19,7 @@ if [ -z "$SLUG" ]; then
 fi
 
 # Normalize slug
-SLUG=$(echo "$SLUG" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | sed 's/[^a-z0-9-//]//g')
+SLUG=$(printf '%s' "$SLUG" | tr '[:upper:]' '[:lower:]' | tr ' ' '-' | sed 's/[^a-z0-9-]//g')
 
 # Ensure prefix is at least 3 digits
 if [[ ! "$SLUG" =~ ^[0-9]{3,}- ]]; then
@@ -37,7 +37,7 @@ SPECS_DIR="$REPO_ROOT/specs/$SLUG"
 # Surface what the project already knows about this slug before any template is
 # written. Prior decisions are most useful while the plan is being drafted, not
 # after it has been committed.
-if [ -f "$REPO_ROOT/scripts/memory/engram_client.sh" ]; then
+if bash "$REPO_ROOT/scripts/memory/is_enabled.sh" && [ -f "$REPO_ROOT/scripts/memory/engram_client.sh" ]; then
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/memory/engram_client.sh"
     if mem_requires 2>/dev/null && mem_health; then
@@ -104,7 +104,7 @@ fi
 
 # Open the Engram session for this task. Everything captured from here on is
 # grouped under it, which is what makes the episodic timeline reconstructable.
-if [ -x "$REPO_ROOT/scripts/memory/capture_stage.sh" ]; then
+if bash "$REPO_ROOT/scripts/memory/is_enabled.sh" && [ -x "$REPO_ROOT/scripts/memory/capture_stage.sh" ]; then
     if bash "$REPO_ROOT/scripts/memory/capture_stage.sh" session-open >/dev/null 2>&1; then
         log_success "Engram session opened for '$SLUG'"
     else

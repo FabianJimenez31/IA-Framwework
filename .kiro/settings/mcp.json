@@ -3,7 +3,7 @@
     "engram": {
       "command": "engram",
       "args": ["mcp"],
-      "disabled": false,
+      "disabled": true,
       "autoApprove": [
         "mem_search",
         "mem_context",

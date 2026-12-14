@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -113,12 +115,20 @@ def test_changed_files_returns_none_without_a_usable_base() -> None:
     assert ci_lanes.changed_files(ZERO_SHA, "HEAD") is None
 
 
+def test_git_timeout_is_not_an_empty_diff(monkeypatch: pytest.MonkeyPatch) -> None:
+    delayed = Mock(side_effect=ci_lanes.subprocess.TimeoutExpired("git", 30))
+    monkeypatch.setattr(ci_lanes.subprocess, "run", delayed)
+    assert ci_lanes.changed_files("base", "head") is None
+
+
 def test_changed_files_reads_git_diff(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = Mock(return_value=SimpleNamespace(returncode=0, stdout="b.py\na.py\n\n"))
+    run = Mock(return_value=SimpleNamespace(returncode=0, stdout=b"b.py\0a.py\0"))
     monkeypatch.setattr(ci_lanes.subprocess, "run", run)
 
     assert ci_lanes.changed_files("base", "head") == ("a.py", "b.py")
-    assert run.call_args.args[0] == ["git", "diff", "--name-only", "base", "head"]
+    command = run.call_args.args[0]
+    assert "-z" in command and "--no-renames" in command
+    assert command[-3:] == ["base", "head", "--"]
 
 
 def test_changed_files_returns_none_when_git_fails(monkeypatch: pytest.MonkeyPatch) -> None:

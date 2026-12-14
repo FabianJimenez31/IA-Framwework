@@ -128,6 +128,15 @@ if [ -n "$secrets" ]; then
     ERRORS=$((ERRORS + 1))
 fi
 
+# Inspect only new risky blobs from the index, never the whole working tree.
+# GitHub validates the immutable PR range instead; its index is empty.
+if [ "${GITHUB_ACTIONS:-}" != "true" ]; then
+    if ! python3 -I scripts/harness/security_audit.py staged; then
+        echo -e "${RED}   Security preflight incomplete or blocked. Check the staged scope.${NC}"
+        ERRORS=$((ERRORS + 1))
+    fi
+fi
+
 # 6. Validate Project Structure & Anti-Patterns
 if [ "$EMERGENCY" -eq 0 ] && [ -f "scripts/validation/validate_structure.py" ]; then
     if command -v python3 >/dev/null 2>&1; then

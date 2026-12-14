@@ -1,15 +1,14 @@
 #!/bin/bash
-# Memory quota gate.
-#
-# Usage: memory_gate.sh [commit|push|merge]
-#
-# Mirrors the Spec-Kit Gate in .claude/hooks/pre-commit.sh: it collects what is
-# missing, prints it in the same shape, and blocks. Memory that is mandatory in
-# documentation but not enforced by a gate is documentation, not a guarantee.
+# Optional, explicit diagnostic: memory_gate.sh [commit|push|merge].
+# No Git hook, CI job or deployment requires a memory quota.
 
 set -uo pipefail
 
 MEM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if ! bash "$MEM_DIR/is_enabled.sh"; then
+    echo "Engram: DISABLED. No memory operation performed." >&2
+    exit 0
+fi
 # shellcheck source=/dev/null
 source "$MEM_DIR/engram_client.sh"
 # shellcheck source=/dev/null

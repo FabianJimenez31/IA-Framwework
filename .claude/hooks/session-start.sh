@@ -8,6 +8,7 @@
 ROOT="${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ROOT" 2>/dev/null || exit 0
 
+bash scripts/memory/is_enabled.sh || exit 0
 [ -x "scripts/memory/capture_stage.sh" ] || exit 0
 
 bash scripts/memory/capture_stage.sh session-open >/dev/null 2>&1 || exit 0
