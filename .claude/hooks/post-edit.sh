@@ -5,10 +5,10 @@
 # requires. Closing plan.md records the semantic state; closing tasks.md records
 # the procedural one. The agent is not asked to remember anything.
 #
-# This hook must never fail an edit: memory is captured best-effort here, and
-# enforced later by the memory gate at push time.
+# Opt-in capture is best effort and must never block editing or a push.
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+bash "$ROOT/scripts/memory/is_enabled.sh" || exit 0
 CAPTURE="$ROOT/scripts/memory/capture_stage.sh"
 [ -x "$CAPTURE" ] || exit 0
 

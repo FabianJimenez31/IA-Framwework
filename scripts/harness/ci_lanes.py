@@ -17,9 +17,9 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Sequence
 
 CONFIG_PATH = Path(__file__).with_name("lanes.json")
 ZERO_SHA = "0" * 40
@@ -42,6 +42,7 @@ class LaneConfig:
     neutral_root_extensions: tuple[str, ...]
     test_only_prefixes: tuple[str, ...]
     pipeline_paths: frozenset[str]
+    security: dict = field(default_factory=dict)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -72,6 +73,7 @@ def load_config(path: Path = CONFIG_PATH) -> LaneConfig:
         neutral_root_extensions=tuple(raw.get("neutral_root_extensions", ())),
         test_only_prefixes=tuple(raw.get("test_only_prefixes", ())),
         pipeline_paths=frozenset(raw.get("pipeline_paths", ())),
+        security=raw.get("security", {}),
     )
 
 
@@ -132,15 +134,19 @@ def changed_files(base: str, head: str) -> tuple[str, ...] | None:
     """Files between two refs, or ``None`` when the diff cannot be computed."""
     if not base or base == ZERO_SHA:
         return None
-    result = subprocess.run(
-        ["git", "diff", "--name-only", base, head],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, head, "--"],
+            capture_output=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if result.returncode != 0:
         return None
-    return _normalize(result.stdout.splitlines())
+    # Do not strip or split a filename on whitespace before looking up its Git blob.
+    return tuple(sorted(os.fsdecode(path) for path in result.stdout.split(b"\0") if path))
 
 
 def _emit(pairs: dict[str, str]) -> None:

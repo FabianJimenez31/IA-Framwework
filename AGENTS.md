@@ -12,35 +12,19 @@ This document guides developers and AI assistants (Claude, GPT, Gemini, etc.) wo
 - `One Check, Once`: Every verification runs a single time, in the cheapest place that can catch the problem. Before pushing, run what your change touches (`make lanes` tells you which lanes those are), not the whole suite; CI runs the full suite of each touched lane once. Do not re-run locally what CI is about to run, and do not make CI run lanes the change did not touch.
 - `Coverage on New Code (80%)`: The Quality Gate requires 80% coverage on new or modified code. The margin is for lines not worth a test (defensive branches, purely visual changes), never for leaving new logic untested.
 
-## 🧠 Memory Protocol
+## Optional memory
 
-This project has persistent memory through [Engram](https://github.com/Gentleman-Programming/engram). Memory is written by the **harness**, not by the agent: git hooks and agent hooks persist it over Engram's local HTTP API (`127.0.0.1:7437`). Do not rely on remembering to call `mem_save` — that path is not what keeps this memory alive.
-
-**Reading it is your responsibility.** Before drafting a plan, changing architecture, or proposing an approach, search memory for the task slug and for the components you are about to touch. The project has already decided things; re-deciding them is the failure mode this exists to prevent.
-
-Seven classes are tracked per task:
-
-| Class | Key | Written when |
-|---|---|---|
-| Contextual | Engram session | `make spec-new` |
-| Episodic | Session timeline | Automatically |
-| Semantic | `spec/<slug>/semantic` | `plan.md` is completed |
-| Procedural | `spec/<slug>/procedural` | `tasks.md` is completed |
-| Decision | `spec/<slug>/decision` | Every commit |
-| Preferences | `user/preferences` | The user states a constraint |
-| Outcome | `spec/<slug>/outcome` | Push, CI, or hotfix |
-
-Quotas scale with the branch prefix: `feature/` requires all seven, `fix/` and `hotfix/` require three (decision, outcome, semantic recorded as `bugfix`), and `chore/` requires one (decision). The gate runs at push time and blocks, exactly like the Spec-Kit Gate.
-
-When the user states a working constraint that should outlive the session, record it explicitly:
-
-```bash
-bash scripts/memory/capture_stage.sh preferences "<the constraint>"
-```
-
-Inspect memory with `make mem-context`, verify the quota with `make mem-check`, and diagnose the subsystem with `make mem-doctor`.
+Engram is disabled by default. Do not require a memory session, daemon, quota,
+manual capture or recovery step before development, commit, push, merge or deploy.
+Use the repository's specs, reviewed changes and CI receipts for handoff. An
+unavailable or disabled memory service is not a failed quality check, nor is it
+a security approval. Never substitute an identity or bypass host restrictions.
+Project settings do not change any host-managed memory policy. See README.md.
 
 ## 🛤️ CI Lanes
+
+Every PR also needs **Security Audit Gate** on its current revision, including docs-only
+changes. The table below lists additional lane work, not exemptions from that gate.
 
 The pipeline validates and deploys only what a change touches. `scripts/harness/ci_lanes.py` classifies the changed files into the lanes declared in `scripts/harness/lanes.json`:
 
@@ -55,7 +39,8 @@ The pipeline validates and deploys only what a change touches. `scripts/harness/
 Rules that keep this safe:
 
 - **Unknown is backend.** A path nobody classified falls into the default lane instead of skipping validation.
-- **No diff, everything.** If the diff cannot be computed, every lane runs and deploy uses `--all`.
+- **No reliable diff.** The lane classifier selects every lane and suggests `--all`, but
+  the audit is incomplete. Do not merge or deploy without evidence for the exact revision.
 - **Adapt the config, not the code.** New service or directory → add a lane or a prefix to `lanes.json`.
 
 Check locally with `make lanes`. A deploy job reads the flags with `python3 scripts/harness/ci_lanes.py --mode deploy --base <previous sha> --head <new sha>`.
@@ -78,7 +63,7 @@ Web platform APIs change faster than model training data. When the project has a
 - **`tests/`**: Unit, integration, and critical path tests.
 - **`specs/`**: Feature specifications and implementation plans.
 - **`temp/`**: Temporary tools, deployment logs, backups, and scrap files.
-- **`scripts/memory/`**: Engram client, task context, stage capture, and the memory gate.
+- **`scripts/memory/`**: Optional memory utilities (off by default).
 - **`scripts/harness/`**: CI lane classifier (`ci_lanes.py` + `lanes.json`) and deployment checkers.
 
 ## 🛠️ Developer Workflow
@@ -87,7 +72,14 @@ Web platform APIs change faster than model training data. When the project has a
 2. **Design Specifications:** Define requirements in `spec.md` and technical strategy in `plan.md`. Get review before writing code.
 3. **Develop & Implement:** Write clean code. Track progress in `tasks.md`.
 4. **Local Verification:** Execute `make dev-check`, then the tests of what you touched (`make lanes` shows which lanes). The full suite of each lane runs once, in CI.
-5. **Push and PR:** Push branch, open Pull Request, ensure CI quality gates are fully green, merge, and clean up.
+5. **Push and PR:** Open the PR and check the actual tests, coverage and Sonar results where applicable.
+6. **Final security decision:** Require `Security Audit Gate` = `APPROVED` for the current candidate before merging. A skipped, cancelled or missing required check is not a pass. Never approve your own policy change.
+
+Before using a new third-party file, isolate it and run `make security-file FILE=path`
+from a trusted checkout. Do not open, execute or extract it if blocked or unverified.
+Use `make security-staged` for the index or `make security-plan` for committed changes.
+Do not scan the whole workspace with an antivirus. A local pass is not CI approval.
+See [the security audit guide](docs/security-audit.md) for tools, limits and setup.
 
 ## ⏩ Operations & Emergency Procedures
 

@@ -105,66 +105,28 @@ make dev-check
 *   This will check branch naming, verify that spec files exist, scan for secrets, run the Python architecture anti-pattern scanner, and block files that exceed 1000 lines.
 
 ### 5. Push & Pull Request
-Push your branch and open a Pull Request. The **CI Quality Gate** will automatically run remote checks. Once green, merge to `main` and enjoy clean, high-quality code!
+Push your branch and open a Pull Request. Require all applicable checks and the final **Security Audit Gate** on that revision before merging. Follow the [activation checklist](docs/security-audit.md#activate-on-github) to enforce this in GitHub.
 
 ---
 
-## 🧠 Persistent Memory (Engram)
+## Optional memory (Engram)
 
-The framework governs *how* software is built. Memory is what keeps *what was learned* from evaporating when a session ends — the decisions taken, the approaches discarded, and whether any of it worked.
+**Off by default.** Installation does not install Engram, start a daemon, configure
+agents or create sessions. Without a local opt-in, spec creation, editing, commits
+and pushes require no memory service. The Git push hook never invokes Engram or
+checks a memory quota, even when optional capture is enabled. Existing branch,
+specification, size, secret, test and CI controls remain in force.
 
-Memory is backed by [Engram](https://github.com/Gentleman-Programming/engram) (a single Go binary with SQLite + FTS5) and is **mandatory**: `install.sh` installs it and aborts if it cannot.
+The project integration only recognizes the repository-local Git boolean
+`iaframework.engram`. Absent, invalid or false means disabled. Global preferences
+do not opt a repository in. `make mem-check` is an optional diagnostic, not a
+release requirement. When disabled it reports `DISABLED`, not a successful audit.
+Do not enable the legacy capture scripts on a host that requires host-bound
+identity unless that integration has been reviewed for compatibility.
 
-### It is written by the harness, not by the agent
-
-Engram is normally driven over MCP, where the agent calls `mem_save` when it remembers to. That cannot be guaranteed and does not survive context compaction. This framework instead writes through Engram's **local HTTP API** from the same git hooks that already block bad commits. The agent reads memory; it is never responsible for saving it.
-
-### Seven classes per task
-
-| Class | Key | Written when |
-|---|---|---|
-| Contextual | Engram session | `make spec-new` |
-| Episodic | Session timeline | Automatically |
-| Semantic | `spec/<slug>/semantic` | `plan.md` is completed |
-| Procedural | `spec/<slug>/procedural` | `tasks.md` is completed |
-| Decision | `spec/<slug>/decision` | Every commit |
-| Preferences | `user/preferences` | The user states a constraint |
-| Outcome | `spec/<slug>/outcome` | Push, CI, or hotfix |
-
-Five of the seven are by-products of artifacts the framework already demands — the slug, `plan.md`, `tasks.md`, the commit message and the test result. Nothing new is asked of the developer.
-
-### Quotas scale with the branch prefix
-
-| Prefix | Required |
-|---|---|
-| `feature/` | All seven |
-| `fix/`, `hotfix/` | Three — decision, outcome, semantic recorded as `bugfix` |
-| `chore/` | One — decision |
-| `test/`, `claude/`, `codex/`, `kiro/` | Session only |
-
-Demanding seven classes from a one-line chore produces ritual filling, and memory filled as a ritual is worse than none: it pollutes future searches with noise that looks like signal.
-
-The gate runs at push time and blocks, exactly like the Spec-Kit Gate. `pre-commit` is deliberately left untouched, so a memory failure can never block a commit through a path you cannot disable.
-
-### Commands
-
-| Command | Purpose |
-|---|---|
-| `make mem-context` | Show what the project already remembers |
-| `make mem-check` | Verify the quota for the current branch (`STAGE=merge` to override) |
-| `make mem-capture` | Capture every state derivable from the working tree |
-| `make mem-doctor` | Diagnose the memory subsystem |
-| `make mem-ingest ARTIFACT=<path>` | Fold a CI outcome artifact into local memory |
-
-### Agents
-
-`install.sh` configures **Claude Code**, **Codex** and **Kiro**. Project-level surfaces are versioned in the repository (`.claude/settings.json`, `AGENTS.md`, `.kiro/steering/`, `.kiro/settings/mcp.json`); machine-level MCP registration is delegated to `engram setup <agent>`.
-
-> **Kiro note:** the steering file instructs Kiro to use this project's `specs/<slug>/` layout instead of generating its own. Kiro's default artifacts collide with the framework's — `tasks.md` is the same filename in both.
-
-### CI
-
-GitHub Actions runners have no Engram store and cannot reach the daemon, which binds to `127.0.0.1`. The CI Quality Gate emits its result as a `ci-outcome` artifact; download it and run `make mem-ingest ARTIFACT=<path>` to fold it into the outcome state.
+The CI workflow continues to emit its `ci-outcome` artifact without writing to
+any memory service. No existing records, host registration settings, other projects
+or system services are deleted or changed by this policy.
 
 ---
 
@@ -226,7 +188,7 @@ This safely reverts files while capturing a safety backup of your current state.
 
 A pipeline that runs everything on every change gets slow, and a slow pipeline gets bypassed. This one runs each check once, only where it applies.
 
-`scripts/harness/ci_lanes.py` reads the changed files and the lanes declared in `scripts/harness/lanes.json`, and each CI job runs only if its lane is active:
+`scripts/harness/ci_lanes.py` reads the changed files and the lanes declared in `scripts/harness/lanes.json`. Each change also gets a secrets check and a final security decision. The additional CI work is:
 
 | Change touches | CI runs | Deploy flags |
 |---|---|---|
@@ -236,12 +198,28 @@ A pipeline that runs everything on every change gets slow, and a slow pipeline g
 | Only docs, specs, agent config | Conventions | none |
 | The workflow or the lane config | Every lane | none |
 
-Three defaults keep it safe: an unclassified path falls into the default lane, a change to the pipeline itself runs every lane, and when the diff cannot be computed everything runs and deploy falls back to `--all`.
+An unclassified path falls into the default lane. A pipeline change selects every lane. Without a reliable diff the standalone classifier selects all lanes and returns `--all` for deploy, but security remains incomplete. Never use deploy flags as authorization.
 
 ```bash
 make lanes                 # which lanes does my branch touch?
 make lanes BASE=origin/develop
 ```
+
+### Incremental security audit
+
+Ordinary source changes never start ClamAV. A new binary, archive or external file
+does. Dependency inventories use OSV-Scanner; supported infrastructure uses Trivy.
+Changes to the controls or agent instructions require independent review.
+
+```bash
+make security-staged                     # preview the index, no scanners
+make security-plan BASE=origin/main      # preview committed changes
+make security-file FILE=downloads/item  # check a download before use
+make security-audit BASE=origin/main     # local scanner results, not merge approval
+```
+
+See [security audit operations](docs/security-audit.md) for dependencies, policy,
+cache behavior and GitHub branch protection. This does not change system DNS.
 
 ### Adapting the lanes
 
@@ -249,7 +227,7 @@ Edit `scripts/harness/lanes.json`. Each lane has a `name`, the path prefixes tha
 
 ### Deploying by lane
 
-The framework ships no deploy job, because deployment is project-specific. In yours, compute the flags from the pushed range and pass them to your script:
+The framework ships no deploy job. Make yours depend on a successful `security-audit` job with `verdict == 'APPROVED'` for the revision being deployed. Only then compute the flags from the pushed range and pass them to your script:
 
 ```yaml
 - id: lanes
@@ -288,7 +266,7 @@ The CLI requires Node 22 or newer. `scripts/dev/mwg.sh` picks a compatible Node 
 **IA-Framework** features a robust out-of-the-box **SonarQube Quality Gate** integration to measure bugs, code smells, vulnerabilities, security hotspots, and unit test coverage in both local and remote environments.
 
 ### 🛡️ Remote Quality Gate (CI)
-On Pull Request creation, the CI action `.github/workflows/ci-quality-gate.yml` will automatically trigger a SonarQube Scanner scan. It enforces remote verification of the Quality Gate, blocking PR merges if the status is red (using secret values `SONAR_HOST_URL` and `SONAR_TOKEN`).
+When a code lane is selected, `.github/workflows/ci-quality-gate.yml` requires the SonarQube action to return `PASSED`. Configure `SONAR_HOST_URL` and `SONAR_TOKEN` as GitHub secrets. Missing credentials or a missing result leave the security decision incomplete.
 
 ### 💻 Local Quality Gate (Developer Sandbox)
 You do not need to wait for remote CI/CD pipelines to know if your changes will pass the SonarQube Quality Gate. Run the local gate command:

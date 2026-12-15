@@ -12,6 +12,10 @@
 set -uo pipefail
 
 MEM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if ! bash "$MEM_DIR/is_enabled.sh"; then
+    echo "Engram: DISABLED. No memory operation performed." >&2
+    exit 1
+fi
 # shellcheck source=/dev/null
 source "$MEM_DIR/engram_client.sh"
 # shellcheck source=/dev/null

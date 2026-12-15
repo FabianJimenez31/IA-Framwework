@@ -30,8 +30,50 @@
   "test_only_prefixes": ["tests/"],
   "pipeline_paths": [
     ".github/workflows/ci-quality-gate.yml",
+    ".github/workflows/spec-compliance.yml",
+    "Makefile",
+    "install.sh",
+    "tests/harness/security_test.rego",
+    "scripts/memory/is_enabled.sh",
+    "scripts/memory/capture_stage.sh",
+    "scripts/memory/ingest_ci_outcome.sh",
+    "scripts/memory/memory_gate.sh",
     "scripts/harness/ci_lanes.py",
+    "scripts/harness/security_plan.py",
+    "scripts/harness/security_priority.py",
+    "scripts/harness/security_audit.py",
+    "scripts/harness/security_scanners.py",
+    "scripts/harness/security_tools.sh",
+    "scripts/harness/security_review.py",
+    "scripts/harness/security.rego",
     "scripts/harness/lanes.json",
     "sonar-project.properties"
-  ]
+  ],
+  "security": {
+    "external_dirs": ["downloads", "external", "vendor", "third-party", "third_party", "incoming"],
+    "antivirus_extensions": [
+      ".exe", ".com", ".dll", ".dylib", ".so", ".bin", ".elf", ".msi", ".pkg", ".dmg",
+      ".apk", ".ipa", ".aab", ".jar", ".war", ".deb", ".rpm", ".wasm", ".whl", ".node",
+      ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".tar", ".zst", ".iso",
+      ".pdf", ".rtf", ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".ppt",
+      ".pptx", ".pptm", ".odt", ".ods", ".lnk", ".scr", ".hta", ".vbs"
+    ],
+    "review_prefixes": [
+      "agents/", ".agents/", ".claude/", ".kiro/", ".specify/", ".github/",
+      "scripts/harness/", "infra/sonarqube/", "scripts/memory/"
+    ],
+    "review_files": ["agents.md", "claude.md", "soul.md", "skill.md", "skills-lock.json",
+                     "makefile", "install.sh", "codeowners", ".gitmodules", ".gitattributes"],
+    "iac": ["dockerfile", "dockerfile.*", "*.dockerfile", "containerfile", "containerfile.*",
+            "*.tf", "*.tf.json", "*.tfvars", "*.tfvars.json"],
+    "manifests": {
+      "package.json": ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"],
+      "pyproject.toml": ["uv.lock", "poetry.lock"],
+      "pubspec.yaml": ["pubspec.lock"],
+      "Cargo.toml": ["Cargo.lock"],
+      "go.mod": ["go.mod"],
+      "go.sum": ["go.mod"],
+      "Gemfile": ["Gemfile.lock"]
+    }
+  }
 }
