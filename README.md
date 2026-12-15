@@ -16,6 +16,7 @@ Perfect for modern engineering teams and developers paired with AI coding assist
     *   Scans diffs for hardcoded secrets, api keys, and private tokens.
     *   Forces cleanup of temporary Python/shell scripts in the repository root.
 *   **Lane-Based CI/CD Quality Gates:** GitHub Actions workflows that validate and deploy only what a change touches. A frontend-only change does not run the backend suite or restart the backend; a docs-only change deploys nothing. Lanes are declared in one JSON file.
+*   **Incremental Security Audit:** A planner (`scripts/harness/security_audit.py`) reads the Git objects in each diff and selects only the scanners that change needs — Gitleaks for secrets across the commit range, ClamAV only for new binaries/archives/external files, OSV-Scanner for dependency inventories, Trivy for IaC config — with an OPA decision policy (`scripts/harness/security.rego`). It runs as a CI preflight before any project tests install dependencies, and as a staged-index check in the local pre-commit hook. (The former SonarQube and Security Audit Gate *jobs* were removed from CI — see [Incremental security audit](#incremental-security-audit).)
 *   **Modern Web Guidance for Agents:** One command installs Google Chrome's up-to-date web platform guidance as an agent skill, with a wrapper that handles its Node requirement.
 *   **Advanced Operations & Harness Suite:**
     *   **Nginx Upstream Linter:** Blocks IPv6 connection lottery hazards in proxy/upstream routing configurations (localhost loops).
@@ -38,7 +39,7 @@ Perfect for modern engineering teams and developers paired with AI coding assist
 ├── .github/workflows/                # 🔗 CI/CD pipeline quality gates
 ├── scripts/                          # ⏩ Custom project-specific validation & ops
 │   ├── validation/                   # Architecture & Database-enum consistency validators
-│   ├── harness/                      # CI lane classifier, web server & deployment smoke checkers
+│   ├── harness/                      # CI lanes, incremental security audit planner/scanners, smoke checkers
 │   ├── dev/                          # Developer tooling (Modern Web Guidance wrapper)
 │   └── deployment/                   # Standard emergency hotfix & rollback scripts
 ├── temp/                             # 📂 Organized playground for scrap/logs
@@ -105,7 +106,7 @@ make dev-check
 *   This will check branch naming, verify that spec files exist, scan for secrets, run the Python architecture anti-pattern scanner, and block files that exceed 1000 lines.
 
 ### 5. Push & Pull Request
-Push your branch and open a Pull Request. Require all applicable checks and the final **Security Audit Gate** on that revision before merging. Follow the [activation checklist](docs/security-audit.md#activate-on-github) to enforce this in GitHub.
+Push your branch and open a Pull Request. Require all applicable checks to pass on that revision before merging (the CI security preflight runs as part of them). The former final **Security Audit Gate** job no longer exists in the workflow; if you restore it with Sonar configured, follow the [activation checklist](docs/security-audit.md#activate-on-github) to enforce it in GitHub.
 
 ---
 
@@ -188,17 +189,17 @@ This safely reverts files while capturing a safety backup of your current state.
 
 A pipeline that runs everything on every change gets slow, and a slow pipeline gets bypassed. This one runs each check once, only where it applies.
 
-`scripts/harness/ci_lanes.py` reads the changed files and the lanes declared in `scripts/harness/lanes.json`. Each change also gets a secrets check and a final security decision. The additional CI work is:
+`scripts/harness/ci_lanes.py` reads the changed files and the lanes declared in `scripts/harness/lanes.json`. Each change also gets the incremental security preflight (scanner selection and input inspection, before project dependencies are installed). There is no final OPA verdict job in CI anymore — it and the SonarQube job were removed (see below). The additional CI work is:
 
 | Change touches | CI runs | Deploy flags |
 |---|---|---|
-| `frontend/` | Frontend build + tests, Sonar | `--frontend` |
-| `src/` or anything unclassified | Backend tests, Sonar | `--backend` |
+| `frontend/` | Frontend build + tests | `--frontend` |
+| `src/` or anything unclassified | Backend tests | `--backend` |
 | Only `tests/` | The lane's tests | none |
 | Only docs, specs, agent config | Conventions | none |
 | The workflow or the lane config | Every lane | none |
 
-An unclassified path falls into the default lane. A pipeline change selects every lane. Without a reliable diff the standalone classifier selects all lanes and returns `--all` for deploy, but security remains incomplete. Never use deploy flags as authorization.
+An unclassified path falls into the default lane. A pipeline change selects every lane. Without a reliable diff the standalone classifier selects all lanes and returns `--all` for deploy, and the security preflight reports incomplete evidence instead of a clean scope. Never use deploy flags as authorization.
 
 ```bash
 make lanes                 # which lanes does my branch touch?
@@ -207,9 +208,49 @@ make lanes BASE=origin/develop
 
 ### Incremental security audit
 
-Ordinary source changes never start ClamAV. A new binary, archive or external file
-does. Dependency inventories use OSV-Scanner; supported infrastructure uses Trivy.
-Changes to the controls or agent instructions require independent review.
+Security scope is independent of the product lanes: a PDF dropped in `docs/` needs
+antivirus even though it has no lane, while an ordinary text change never starts
+ClamAV. The planner (`scripts/harness/security_audit.py`, scope configured in
+`scripts/harness/lanes.json`) reads the Git objects in the diff — not mutable
+working-tree copies — and selects only what the change needs:
+
+*   **Gitleaks** — secrets scan across the whole commit range, including
+    intermediate commits; default rules, empty ignore file, redacted output.
+*   **ClamAV** — only for new/modified binaries, archives, active documents and
+    files under external directories (`downloads/`, `vendor/`, …). Encrypted
+    archives, oversized inputs and stale signatures are *not* clean. Successful
+    results are cached by content hash for up to 24 h.
+*   **OSV-Scanner** — changed dependency locks/manifests (plus sibling locks),
+    matched offline against local ecosystem bundles. A reported match blocks,
+    even if it predated the change.
+*   **Trivy config** — changed Dockerfile/Containerfile and Terraform inputs;
+    HIGH/CRITICAL findings block.
+*   **Independent review** — changes to the controls themselves (agents,
+    automation, policy under `scripts/harness/`) require a non-author reviewer;
+    the decision rules live in `scripts/harness/security.rego` with contract
+    tests in `tests/harness/security_test.rego`.
+
+Output is limited to scope counts, states and fixed reason codes — never file
+contents or raw reports. Exit codes: `0` clean, `1` detection, `2` incomplete
+evidence (missing history, tools, locks or stale data never counts as a pass).
+
+Where it runs today:
+
+*   **CI preflight** — the `changes` job in `ci-quality-gate.yml` plans and scans
+    the PR range *before* any project tests install dependencies.
+*   **Local pre-commit hook** — evaluates the actual Git index (`security_audit
+    staged`), plus a hardcoded-credentials scan that not even the emergency
+    bypass skips. `install.sh` only links these hooks; it does not run Sonar.
+*   **On demand** — the `make` targets below.
+
+> **Status of the old blocking gates:** the `SonarQube Quality Gate` and
+> `Security Audit Gate` CI *jobs* were removed from the workflow. Sonar failed
+> closed (`INCOMPLETE`) on every run because the `SONAR_HOST_URL`/`SONAR_TOKEN`
+> secrets are not configured, and the OPA security verdict depended on Sonar
+> (plus a first-install bootstrap review), so it cascaded to `INCOMPLETE` too.
+> The scanner tooling, policy and tests above remain in the repo for local use;
+> [security audit operations](docs/security-audit.md) describes how to activate
+> the full gate, GitHub branch protection included, once Sonar is configured.
 
 ```bash
 make security-staged                     # preview the index, no scanners
@@ -218,8 +259,9 @@ make security-file FILE=downloads/item  # check a download before use
 make security-audit BASE=origin/main     # local scanner results, not merge approval
 ```
 
-See [security audit operations](docs/security-audit.md) for dependencies, policy,
-cache behavior and GitHub branch protection. This does not change system DNS.
+See [security audit operations](docs/security-audit.md) for dependencies, policy
+and cache behavior. This does not change system DNS, and `security-audit`
+local results are a diagnosis — not a merge approval.
 
 ### Adapting the lanes
 
@@ -227,7 +269,7 @@ Edit `scripts/harness/lanes.json`. Each lane has a `name`, the path prefixes tha
 
 ### Deploying by lane
 
-The framework ships no deploy job. Make yours depend on a successful `security-audit` job with `verdict == 'APPROVED'` for the revision being deployed. Only then compute the flags from the pushed range and pass them to your script:
+The framework ships no deploy job. Make yours depend on a successful CI run for the exact revision being deployed. (Do not gate on the former `security-audit` OPA verdict job: it was removed from the workflow — see the status note above.) Only then compute the flags from the pushed range and pass them to your script:
 
 ```yaml
 - id: lanes
@@ -263,13 +305,13 @@ The CLI requires Node 22 or newer. `scripts/dev/mwg.sh` picks a compatible Node 
 
 ## 📊 SonarQube Quality Gate
 
-**IA-Framework** features a robust out-of-the-box **SonarQube Quality Gate** integration to measure bugs, code smells, vulnerabilities, security hotspots, and unit test coverage in both local and remote environments.
+**IA-Framework** ships a **SonarQube Quality Gate** integration (reference gate in `infra/sonarqube/quality-gate.json`, `sonar-project.properties`, `sonar_local.sh`) to measure bugs, code smells, vulnerabilities, security hotspots, and unit test coverage. It currently runs **locally and on demand only** — the CI job was removed from the workflow (see below).
 
-### 🛡️ Remote Quality Gate (CI)
-When a code lane is selected, `.github/workflows/ci-quality-gate.yml` requires the SonarQube action to return `PASSED`. Configure `SONAR_HOST_URL` and `SONAR_TOKEN` as GitHub secrets. Missing credentials or a missing result leave the security decision incomplete.
+### 🛡️ Remote Quality Gate (CI) — currently disabled
+`.github/workflows/ci-quality-gate.yml` no longer runs SonarQube: without the `SONAR_HOST_URL`/`SONAR_TOKEN` GitHub secrets configured, the job failed closed (`INCOMPLETE`) on every run and cascaded into the Security Audit Gate, so both jobs were removed from the workflow. CI is green without Sonar secrets. To re-enable it: configure both secrets, restore a `sonar` job that requires the SonarQube action to return `PASSED`, and apply the reference gate in `infra/sonarqube/quality-gate.json` (80% coverage on new code) to your SonarQube server.
 
-### 💻 Local Quality Gate (Developer Sandbox)
-You do not need to wait for remote CI/CD pipelines to know if your changes will pass the SonarQube Quality Gate. Run the local gate command:
+### 💻 Local Quality Gate (Developer Sandbox, optional)
+SonarQube locally is manual and on-demand — `install.sh` and CI do not run it, and a missing token only affects this command, nothing else. Run it when you have a SonarQube server and token (`SONAR_TOKEN` in `.env.local` or the environment; `sonar_local.sh` exits with an error if it is unset):
 ```bash
 make sonar-check
 ```
