@@ -169,7 +169,7 @@ def _execute(command, cwd, env, prompt, deadline, cancelled):
                 _check(deadline, cancelled)
                 time.sleep(0.03)
             if process.returncode:
-                raise RuntimeError(f"CLI exited with status {process.returncode}")
+                raise cli_profiles.CLIExit(process.returncode)
         finally:
             # Include child commands still holding stdout after CLI termination.
             with suppress(ProcessLookupError):

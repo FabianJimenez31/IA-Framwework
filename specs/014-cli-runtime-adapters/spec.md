@@ -3,6 +3,8 @@
 **Branch**: `feature/014-cli-runtime-adapters`
 **Created**: 2026-12-26
 
+**Superseded authentication behavior:** [015-native-cli-auth](../015-native-cli-auth/spec.md) preserves native client logins and replaces the original API-key-only profile setup.
+
 ## Purpose
 
 Extend the autonomous execution capability introduced in 013 without a new scheduler, database, required provider or production deployment. Support Claude Code and OpenCode as selectable workers and independent reviewers and preserve the existing Codex, bridge and fixture modes.

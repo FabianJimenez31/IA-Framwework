@@ -9,18 +9,19 @@ import tempfile
 from pathlib import Path
 
 HEADLESS = ("claude", "opencode")
-# Only the selected provider's credential is passed, never project/host secrets.
-PROVIDER_KEYS = {
-    "anthropic": "ANTHROPIC_API_KEY",
-    "openai": "OPENAI_API_KEY",
-    "openrouter": "OPENROUTER_API_KEY",
-    "google": "GOOGLE_GENERATIVE_AI_API_KEY",
-    "deepseek": "DEEPSEEK_API_KEY",
-    "mistral": "MISTRAL_API_KEY",
-    "groq": "GROQ_API_KEY",
-    "xai": "XAI_API_KEY",
-    "opencode": "OPENCODE_API_KEY",
-}
+# Built-in OpenCode providers supported by this restricted configuration.
+PROVIDERS = (
+    "anthropic",
+    "openai",
+    "openrouter",
+    "google",
+    "deepseek",
+    "mistral",
+    "groq",
+    "xai",
+    "opencode",
+    "opencode-go",
+)
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,159}")
 
 
@@ -35,19 +36,40 @@ def validate_model(profile, model):
         raise ValueError("Claude expects an Anthropic model name")
     if profile == "opencode":
         provider, sep, name = model.partition("/")
-        if not sep or not name or provider not in PROVIDER_KEYS:
+        if not sep or not name or provider not in PROVIDERS:
             raise ValueError("OpenCode expects a supported provider/model")
 
 
-def _environment(profile, model, home):
-    key = "ANTHROPIC_API_KEY" if profile == "claude" else PROVIDER_KEYS[model.split("/")[0]]
-    if not os.environ.get(key):
-        raise RuntimeError("selected provider credential unavailable")
-    env = {
-        k: os.environ[k]
-        for k in ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE", key)
-        if k in os.environ
-    }
+class NativeLoginRequired(RuntimeError):
+    """A bounded failure before a model invocation; never include status output."""
+
+
+class CLIExit(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"CLI exited with status {status}")
+
+
+def _owned_directory(path):
+    """Accept only an existing directory controlled by the current OS user."""
+    try:
+        path = Path(path)
+        if not path.is_absolute():
+            raise ValueError("absolute path required")
+        path = path.resolve(strict=True)
+        info = path.stat()
+        if not path.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("directory not trusted")
+    except (OSError, ValueError):
+        raise NativeLoginRequired("native account directory unavailable or insecure") from None
+    return path
+
+
+def _environment(profile, home):
+    # Never export provider API keys, OAuth tokens, proxy credentials, agent
+    # session IDs or arbitrary operator configuration to the subprocess.
+    operator = _owned_directory(os.environ.get("HOME", ""))
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "SSL_CERT_FILE") if k in os.environ}
     env.update(
         HOME=str(home),
         XDG_CONFIG_HOME=str(home / "config"),
@@ -61,15 +83,26 @@ def _environment(profile, model, home):
     )
     (home / "tmp").mkdir()
     if profile == "claude":
+        config = _owned_directory(os.environ.get("CLAUDE_CONFIG_DIR") or operator / ".claude")
+        # Claude owns its OAuth login and refresh. Keep the authenticating
+        # user's HOME/config, but never run in their project or load hooks.
         env.update(
-            CLAUDE_CONFIG_DIR=str(home / "claude"),
+            HOME=str(operator),
+            CLAUDE_CONFIG_DIR=str(config),
+            CLAUDE_CODE_SAFE_MODE="1",
             CLAUDE_CODE_DISABLE_ARTIFACT="1",
             DISABLE_AUTOUPDATER="1",
             DISABLE_TELEMETRY="1",
             DISABLE_ERROR_REPORTING="1",
         )
     else:
+        data = _owned_directory(os.environ.get("XDG_DATA_HOME") or operator / ".local/share")
+        _owned_directory(data / "opencode")
+        # V1 and V2 load accounts through their own native data store. Other
+        # configuration, cache and state directories remain ephemeral.
         env.update(
+            XDG_DATA_HOME=str(data),
+            OPENCODE_PURE="true",
             OPENCODE_DISABLE_DEFAULT_PLUGINS="true",
             OPENCODE_DISABLE_PROJECT_CONFIG="true",
             OPENCODE_DISABLE_CLAUDE_CODE="true",
@@ -77,8 +110,32 @@ def _environment(profile, model, home):
             OPENCODE_DISABLE_AUTOUPDATE="true",
             OPENCODE_DISABLE_LSP_DOWNLOAD="true",
             OPENCODE_DISABLE_AUTOCOMPACT="true",
+            OPENCODE_DISABLE_PRUNE="true",
+            OPENCODE_LOG_LEVEL="ERROR",
         )
     return env
+
+
+def _claude_auth_status(cwd, env, execute):
+    # This command is handled by the CLI, not a direct read of its credential
+    # files. Never log the output, which may contain account information.
+    try:
+        status = json.loads(execute(["claude", "auth", "status"], cwd, env, ""))
+    except CLIExit as exc:
+        if exc.status == 1:
+            raise NativeLoginRequired("Claude native login required") from None
+        raise
+    if not isinstance(status, dict) or status.get("loggedIn") is not True:
+        raise NativeLoginRequired("Claude native login required")
+    # The first value is documented; claudeAiOauth is reported by the server
+    # pilot's installed client. Never accept API-key/helper authentication.
+    if status.get("authMethod") not in ("claude.ai", "claudeAiOauth", "oauth_token"):
+        raise NativeLoginRequired("Claude native OAuth login required")
+    config = status.get("configDirectory")
+    if config is not None and (
+        not isinstance(config, str) or Path(config).resolve() != Path(env["CLAUDE_CONFIG_DIR"])
+    ):
+        raise NativeLoginRequired("Claude native account directory mismatch")
 
 
 def _opencode_command(version, model, env, home):
@@ -94,6 +151,8 @@ def _opencode_command(version, model, env, home):
             "permission": deny,
             "agent": {"ia-framework": {"mode": "primary", "permission": deny}},
             "enabled_providers": [provider],
+            "model": model,
+            "small_model": model,
             "mcp": {},
             "plugin": [],
             "share": "disabled",
@@ -101,7 +160,12 @@ def _opencode_command(version, model, env, home):
             "formatter": False,
             "lsp": False,
         }
-        env.update(OPENCODE_CONFIG_CONTENT=json.dumps(config), OPENCODE_PERMISSION=json.dumps(deny))
+        env.update(
+            OPENCODE_CONFIG_CONTENT=json.dumps(config),
+            OPENCODE_PERMISSION=json.dumps(deny),
+            # V1 accounts are managed by auth.json, not the session database.
+            OPENCODE_DB=str(home / "sessions.db"),
+        )
     else:
         if (minor, patch) < (6, 7):
             raise RuntimeError("OpenCode V2 requires 2.6.7 or later")
@@ -137,7 +201,19 @@ def _opencode_command(version, model, env, home):
         config_file = config_dir / "opencode.json"
         config_file.write_text(json.dumps(config), encoding="utf-8")
         env["OPENCODE_CONFIG_DIR"] = str(config_dir)
-        command.append("--standalone")
+        # V2 stores native accounts in its database. A new empty database
+        # would lose authentication. Respect an explicitly configured native
+        # database path; do not read or copy the database ourselves.
+        native_db = os.environ.get("OPENCODE_DB")
+        if native_db:
+            if native_db == ":memory:":
+                raise NativeLoginRequired("OpenCode V2 requires a persistent native account")
+            db = Path(native_db)
+            if not db.is_absolute():
+                db = Path(env["XDG_DATA_HOME"]) / "opencode" / db
+            parent = _owned_directory(db.parent)
+            env["OPENCODE_DB"] = str(parent / db.name)
+        command.extend(["--standalone", "--archived"])
     return [*command, "--format", "json", "--agent", "ia-framework", "--model", model]
 
 
@@ -155,13 +231,14 @@ def _no_parent_config(cwd):
         ".git",
     )
     if any(os.path.lexists(parent / name) for parent in cwd.parents for name in names):
-        raise RuntimeError("OpenCode runtime needs a clean temporary ancestry")
+        raise RuntimeError("CLI runtime needs a clean temporary ancestry")
 
 
 def _claude_command(model):
     return [
         "claude",
-        "--bare",
+        "--safe-mode",
+        "--restricted",
         "-p",
         "--output-format",
         "stream-json",
@@ -175,8 +252,8 @@ def _claude_command(model):
         "--strict-mcp-config",
         "--mcp-config",
         '{"mcpServers":{}}',
-        "--setting-sources",
-        "user",
+        "--permission-mode",
+        "dontAsk",
         "--max-turns",
         "1",
         "--model",
@@ -285,17 +362,18 @@ def _opencode_receipt(output):
 
 
 def invoke(profile, model, prompt, execute):
-    """Run in an empty directory, with private transient configuration and session data."""
+    """Run a fresh restricted request using the existing native client login."""
     validate_model(profile, model)
     with tempfile.TemporaryDirectory(prefix="ia-headless-") as tmp:
         home = Path(tmp) / "home"
         cwd = Path(tmp) / "work"
         home.mkdir(mode=0o700)
         cwd.mkdir(mode=0o700)
-        env = _environment(profile, model, home)
-        if profile == "claude":
-            return _claude_receipt(execute(_claude_command(model), cwd, env, prompt))
         _no_parent_config(cwd)
+        env = _environment(profile, home)
+        if profile == "claude":
+            _claude_auth_status(cwd, env, execute)
+            return _claude_receipt(execute(_claude_command(model), cwd, env, prompt))
         version = execute(["opencode", "--version"], cwd, env, "").decode().strip()
         command = _opencode_command(version, model, env, home)
         return _opencode_receipt(execute(command, cwd, env, prompt))
