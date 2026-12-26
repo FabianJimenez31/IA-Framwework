@@ -2,7 +2,7 @@
 
 **IA-Framework** is a turnkey boilerplate that implements a professional, rigorous, and automated development workflow. It combines **Specification-Driven Development (Spec-Kit)** with strict **Quality Gate Harnesses** (Git Hooks + GitHub Actions CI) to enforce high-quality standards and protect codebases from agent drift, code bloat, and regression.
 
-[Autonomous execution and behavioral evaluations](docs/autonomy.md) are opt-in. Run an approved task graph with bounded parallel workers, recover interrupted tasks from SQLite and prepare a local branch for review. Start with the [five-task offline example](examples/autonomy/demo.py). No background service is installed.
+[Autonomous execution and behavioral evaluations](docs/autonomy.md) are opt-in. Run an approved task graph with bounded parallel workers, recover interrupted tasks from SQLite and prepare a local branch for review. Select Codex, Claude Code CLI, OpenCode V1/V2 or a trusted gateway per task/reviewer. Start with the [five-task offline example](examples/autonomy/demo.py). No background service is installed.
 
 ---
 

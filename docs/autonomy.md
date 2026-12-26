@@ -48,14 +48,52 @@ See [demo.py](../examples/autonomy/demo.py) for the complete schema in use. Unkn
 - `claims` lists exact text output files. Each requires a check of kind `equals`, `contains`, `json` or `python`. The last two parse JSON and compile Python without executing it. Checks run against submitted files. These checks alone cannot prove business correctness.
 - Limit each file to 128 KiB and each output to 1,000 lines, with a 512 KiB aggregate output cap. No deletions, mode changes, symlinks, dot paths, policy, test or framework edits. Prefer an explicit small input set without secrets. Do not supply confidential data in prompts, paths, fixtures or baselines.
 - `timeout` bounds the worker attempt in seconds. Review gets a separate window up to the same duration, subject to the global deadline. `max_attempts` is 1–5. Only set `idempotent` for safe retries. The bridge supplies a stable task key across retries.
-- `cost_limit` uses integer micro-units of the operator's currency. Each non-fixture attempt reserves its full cap including review, with half allocated to review (rounded down). Unknown spend consumes the reservation. Recorded reservations are not invoices. Enforce hard payment limits separately at the provider. Run any paid external verifier under its own limit. Codex token usage is reported when available.
-- `profile` is one of `fake`, `bridge` or `codex`. There is no automatic fallback.
+- `cost_limit` uses integer micro-units of the operator's currency. Each non-fixture attempt reserves its full cap including review, with half allocated to review (rounded down). Unknown spend consumes the reservation. Recorded reservations are not invoices. Enforce hard payment limits separately at the provider. Run any paid external verifier under its own limit. CLI token usage is reported when available; these fields are not a billing receipt.
+- `profile` is one of `fake`, `bridge`, `codex`, `claude` or `opencode`. For the last two, provide an explicit `model` (Claude model identifier; OpenCode `provider/model`). Each task can override `profile` and `model`, and independently set `reviewer_profile` and `reviewer_model`. A role inherits the worker model only if it uses the same profile; a different headless reviewer requires its own model. Fixture mode cannot mix with real profiles. There is no automatic fallback. Approved requests and receipts record the selected runtime/model; model aliases may change upstream.
 
 ## Runtime boundaries
 
 The supervisor uses disposable file snapshots and private Git indexes. Text changes pass through a temporary Git repository and the existing incremental audit before candidate objects enter the operator repository. Screened checkpoints use local `refs/autonomy/candidates/<sha>`. Treat these as private, including when backing up. Assembly composes the reviewed outputs in dependency order, runs security preflight again and creates `codex/<id>` without replacing conflicting work. A fresh composite SHA still needs project tests and independent approval. A successful task does not certify the whole branch.
 
 **Codex CLI** uses a separate ephemeral process for each worker and reviewer. It requires a compatible CLI, authenticated dedicated account, writable private runtime home, restricted tool permissions and network isolation. The operator must supply a dedicated trusted execution environment, including provider egress controls and no production credentials. CLI availability or a successful login alone does not establish runtime compatibility.
+
+### Claude Code CLI and OpenCode CLI
+
+These optional adapters use the provider CLI in headless, text-only mode, without access to the actual repository. The worker receives the approved input snapshot and returns exactly the claimed files as strict JSON. The reviewer receives the revision-bound diff and checks and returns APPROVE or REJECT. The same coordinator applies acceptance checks, security preflight, behavioral evaluation, leases, retries, reservations and independent review. A wrong file, unexpected tool event, failed or incomplete turn, missing credential, timeout or cancellation cannot produce an approved result.
+
+Provision a dedicated operator-controlled host with trusted, compatible binaries on PATH. Review and pin the executable versions before deployment. Claude Code requires current 2.x with `--bare`, tool denial, streaming JSON and no-session-persistence support. OpenCode supports V1 (`opencode-ai`, reference source v1.19.6) and V2 (`@opencode/cli`, reference source v2.6.7; minimum 2.6.7). It inspects the CLI version, applies the matching permissions schema, requires `--standalone` for V2 and rejects unknown versions. See the official [Claude CLI reference](https://code.claude.com/docs/en/cli-reference) and [OpenCode V1 CLI reference](https://opencode.ai/v1/docs/cli/) and [OpenCode V2 CLI reference](https://opencode.ai/docs/cli/commands).
+
+Each call has a fresh temporary home, private working directory and stripped environment. It uses provider API credentials supplied to the operator process, not existing interactive login sessions. Claude requires `ANTHROPIC_API_KEY`. OpenCode selects exactly one supported provider credential from the model prefix:
+
+| Provider | Environment variable |
+|---|---|
+| anthropic | ANTHROPIC_API_KEY |
+| openai | OPENAI_API_KEY |
+| openrouter | OPENROUTER_API_KEY |
+| google | GOOGLE_GENERATIVE_AI_API_KEY |
+| deepseek | DEEPSEEK_API_KEY |
+| mistral | MISTRAL_API_KEY |
+| groq | GROQ_API_KEY |
+| xai | XAI_API_KEY |
+| opencode | OPENCODE_API_KEY |
+
+Load secrets from the dedicated host's secret manager; never put them in the manifest, CLI arguments, repo or logs. OpenCode denies tools, disables auto-updates and uses clean temporary ancestry rather than loading project configuration. V1 disables default plugins and external skills and uses a wildcard permission denial; V2 separately denies tools, skills, plugins, MCP and web search through policies as well as agent permission rules. Claude uses bare mode, no tools, hooks or MCP. These CLI configuration controls are defense in depth, not OS isolation. Use trusted provider-only egress, filesystem isolation, private temporary storage and provider-side spending limits. CLI binaries and system-managed settings must be trusted. No automatic installation, login, network access for agent tools or cross-account credential substitution is performed.
+
+For example, start with the existing demo manifest (replace the illustrative model identifiers with models available in your provider account, and choose fresh run/task limits):
+
+```sh
+python3 examples/autonomy/demo.py | jq '
+  .id = "mixed-cli-pilot" |
+  .profile = "claude" | .model = "sonnet" |
+  .tasks |= map(. + {reviewer_profile: "opencode",
+                     reviewer_model: "openrouter/anthropic/claude-sonnet-4.5"}) |
+  .tasks[0].profile = "opencode" |
+  .tasks[0].model = "openai/gpt-5"
+' > "$MANIFEST"
+make task-plan
+```
+
+Review and submit the newly approved manifest using the same task commands. Prefer exact, available model IDs over mutable aliases. The example is a routing illustration, not a promise of current model availability or a credentialed test. CLI protocol integration tests use disposable executables; complete a paid smoke test on the dedicated host before production adoption.
 
 **Bridge** supports an existing harness via trusted gateways. `task-status` returns the private inbox base. Route the worker, reviewer and verifier folders separately. Give an agent only the data in its assigned request. Never share the ledger, Git metadata, operator home or another role's mailbox. The gateway authenticates identities and enforces isolation, expiry, deduplication, external cancellation and billing. Local process IDs and correlation keys do not authenticate remote agents.
 

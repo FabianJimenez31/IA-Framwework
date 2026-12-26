@@ -10,12 +10,13 @@ from pathlib import Path
 
 from scripts.harness.ci_lanes import load_config
 
+from .cli_profiles import HEADLESS, validate_model
 from .evaluation import evaluate, validate_suite
 
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}")
 SHA = re.compile(r"[0-9a-f]{40}")
 MAX_TEXT = 128 * 1024
-PROFILES = ("fake", "codex", "bridge")
+PROFILES = ("fake", "codex", "bridge", *HEADLESS)
 
 
 def unique(items):
@@ -106,6 +107,20 @@ def paths(values, write=False):
             reject("protected path")
 
 
+def runtime(manifest, task, reviewing=False):
+    """Resolve the reviewed worker or reviewer profile and model, without fallback."""
+    profile = task.get("profile", manifest["profile"])
+    model = task.get("model", manifest.get("model") if profile == manifest["profile"] else None)
+    if reviewing:
+        reviewer = task.get("reviewer_profile", profile)
+        model = task.get("reviewer_model", model if reviewer == profile else None)
+        profile = reviewer
+    if profile not in PROFILES or (profile == "fake") != (manifest["profile"] == "fake"):
+        reject("unsupported profile or mixed fixture and real execution")
+    validate_model(profile, model)
+    return profile, model
+
+
 def validate(m: dict) -> tuple[str, ...]:
     keys(
         m,
@@ -120,12 +135,14 @@ def validate(m: dict) -> tuple[str, ...]:
             "profile",
             "tasks",
         ),
+        ("model",),
     )
     identifier(m["id"])
     if not isinstance(m["spec"], str) or not re.fullmatch(r"[0-9]{3}-[a-z0-9-]+", m["spec"]):
         reject("invalid spec slug")
     if type(m["version"]) is not int or m["version"] != 1 or m["profile"] not in PROFILES:
         reject("unsupported version or adapter")
+    validate_model(m["profile"], m.get("model"))
     if not isinstance(m["source_revision"], str) or not SHA.fullmatch(m["source_revision"]):
         reject("pin a full Git commit")
     integer(m["deadline"], 2**34)
@@ -149,8 +166,17 @@ def validate(m: dict) -> tuple[str, ...]:
                 "idempotent",
                 "checks",
             ),
-            ("inputs", "behavior"),
+            (
+                "inputs",
+                "behavior",
+                "profile",
+                "model",
+                "reviewer_profile",
+                "reviewer_model",
+            ),
         )
+        runtime(m, t)
+        runtime(m, t, reviewing=True)
         name = identifier(t["id"])
         if name in graph or type(t["idempotent"]) is not bool:
             reject("invalid task or duplicate id")

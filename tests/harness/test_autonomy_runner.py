@@ -205,6 +205,70 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(result["tasks"][0]["attempt"], 2)
         self.assertEqual(result["tasks"][0]["reason"], "acceptance")
 
+    def test_mixed_cli_profiles_and_review_evidence(self):
+        self.manifest.update(profile="claude", model="sonnet")
+        self.manifest["tasks"][0].update(
+            reviewer_profile="opencode", reviewer_model="openrouter/example"
+        )
+        self.manifest["tasks"].append(
+            dict(
+                task("beta", "alpha"),
+                profile="opencode",
+                model="openai/example",
+                reviewer_profile="claude",
+                reviewer_model="opus",
+            )
+        )
+        runner = self.runner()
+        calls = []
+
+        def provider(profile, **kw):
+            request = json.loads(kw["prompt"])
+            calls.append((profile, kw["model"], request["role"], request["task"]))
+            if request["task"] == "beta":
+                self.assertEqual(request["files"]["alpha.txt"], "alpha\n")
+            if kw["readonly"]:
+                self.assertIn("candidate_sha", request)
+                return {"text": "APPROVE", "usage": {"input_tokens": 2}}
+            self.assertIn("JSON object", request["instruction"])
+            return {
+                "text": json.dumps({"files": {request["claims"][0]: request["task"] + "\n"}}),
+                "usage": {"output_tokens": 3},
+            }
+
+        with patch.object(adapters, "run", side_effect=provider):
+            result = runner.execute()
+        self.assertEqual(result["status"], "SUCCEEDED")
+        self.assertEqual(
+            calls,
+            [
+                ("claude", "sonnet", "worker", "alpha"),
+                ("opencode", "openrouter/example", "reviewer", "alpha"),
+                ("opencode", "openai/example", "worker", "beta"),
+                ("claude", "opus", "reviewer", "beta"),
+            ],
+        )
+        tasks = {t["id"]: t for t in result["tasks"]}
+        self.assertEqual(tasks["alpha"]["evidence"]["profile"], "claude")
+        self.assertEqual(tasks["alpha"]["evidence"]["model"], "sonnet")
+        self.assertEqual(tasks["beta"]["review"]["profile"], "claude")
+        self.assertEqual(tasks["beta"]["review"]["model"], "opus")
+        self.assertEqual(tasks["beta"]["review"]["usage"], {"input_tokens": 2})
+        self.assertEqual(self.git("show", runner.assemble()["candidate_sha"] + ":beta.txt"), "beta")
+
+    def test_headless_wrong_outputs_fail_before_audit(self):
+        self.manifest.update(profile="claude", model="sonnet")
+        runner = self.runner()
+        with patch.object(
+            adapters,
+            "run",
+            return_value={"text": '{"files":{"../escape":"unexpected"}}'},
+        ):
+            result = runner.execute()
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["tasks"][0]["reason"], "wrong_outputs")
+        runner.repo.audit.assert_not_called()
+
     def test_bridge(self):
         self.manifest["profile"] = "bridge"
         runner = self.runner()
