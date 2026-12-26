@@ -15,7 +15,7 @@ from pathlib import Path
 from . import adapters
 from .bridge import exchange
 from .candidates import Candidates, Rejected, assess, collect, materialize
-from .cli_profiles import HEADLESS
+from .cli_profiles import HEADLESS, NativeLoginRequired
 from .evaluation import evaluate
 from .ledger import TERMINAL, Ledger, StaleLease
 from .manifest import MAX_TEXT, identifier, policy_digest, runtime, unique, validate
@@ -261,6 +261,9 @@ class Runner:
             self.db.verify(token, evidence, cost=evidence["cost_micros"])
         except StaleLease:
             return
+        except NativeLoginRequired:
+            with suppress(StaleLease):
+                self.db.fail(token, "native_login_required")
         except ERRORS as exc:
             with suppress(StaleLease):
                 self.db.fail(
@@ -283,6 +286,9 @@ class Runner:
                 return
             approved, usage = self.invoke(item, task, evidence["base_sha"], reviewing=True)
             receipt.update(usage=usage, decision="approve" if approved else "reject")
+        except NativeLoginRequired:
+            receipt.update(decision="inconclusive", reason="native_login_required")
+            approved = False
         except ERRORS:
             receipt.update(decision="inconclusive")
             approved = False

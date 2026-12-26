@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from scripts.harness.autonomy import adapters
+from scripts.harness.autonomy import adapters, cli_profiles
 from scripts.harness.autonomy.candidates import Candidates, Rejected
 from scripts.harness.autonomy.ledger import Ledger
 from scripts.harness.autonomy.runner import Runner
@@ -255,6 +255,37 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(tasks["beta"]["review"]["model"], "opus")
         self.assertEqual(tasks["beta"]["review"]["usage"], {"input_tokens": 2})
         self.assertEqual(self.git("show", runner.assemble()["candidate_sha"] + ":beta.txt"), "beta")
+
+    def test_native_login_failure_is_terminal_and_bounded(self):
+        self.manifest.update(profile="claude", model="sonnet")
+        runner = self.runner()
+        with patch.object(
+            adapters, "run", side_effect=cli_profiles.NativeLoginRequired("private")
+        ) as provider:
+            result = runner.execute()
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["tasks"][0]["reason"], "native_login_required")
+        self.assertEqual(provider.call_count, 1)
+        self.assertNotIn("private", json.dumps(result))
+        runner.repo.audit.assert_not_called()
+
+    def test_native_review_login_failure_is_inconclusive(self):
+        self.manifest.update(profile="claude", model="sonnet")
+        self.manifest["tasks"][0].update(
+            reviewer_profile="opencode", reviewer_model="openrouter/example"
+        )
+        runner = self.runner()
+
+        def provider(profile, **kw):
+            if kw["readonly"]:
+                raise cli_profiles.NativeLoginRequired("private")
+            return {"text": json.dumps({"files": {"alpha.txt": "alpha\n"}})}
+
+        with patch.object(adapters, "run", side_effect=provider):
+            result = runner.execute()
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertEqual(result["tasks"][0]["review"]["reason"], "native_login_required")
+        self.assertNotIn("private", json.dumps(result))
 
     def test_headless_wrong_outputs_fail_before_audit(self):
         self.manifest.update(profile="claude", model="sonnet")

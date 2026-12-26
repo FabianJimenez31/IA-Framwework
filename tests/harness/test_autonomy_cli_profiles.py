@@ -72,13 +72,15 @@ class TestHeadless(unittest.TestCase):
         self.cwd = self.root / "caller"
         self.cwd.mkdir()
         (self.cwd / "sensitive.txt").write_text("must not be visible in CLI workspace")
+        self.operator = self.root / "operator"
+        self.operator.mkdir(mode=0o700)
+        (self.operator / ".claude").mkdir(mode=0o700)
+        self.native_data = self.operator / ".local/share"
+        (self.native_data / "opencode").mkdir(parents=True, mode=0o700)
         env = {
             "PATH": str(self.bin),
-            "HOME": str(self.cwd),
-            "ANTHROPIC_API_KEY": "fixture",
-            "OPENROUTER_API_KEY": "fixture",
+            "HOME": str(self.operator),
             "PRODUCTION_SECRET": "private",
-            "OPENAI_API_KEY": "unrelated",
             "OPENCODE_CONFIG_CONTENT": '{"permission":"allow"}',
         }
         context = patch.dict(os.environ, env, clear=True)
@@ -107,16 +109,23 @@ class TestHeadless(unittest.TestCase):
             f"""
 import os, pathlib, sys
 args = sys.argv[1:]
-assert '--bare' in args and '--no-session-persistence' in args
+assert os.environ['HOME'] == {str(self.operator)!r}
+assert os.environ['CLAUDE_CONFIG_DIR'] == {str(self.operator / ".claude")!r}
+assert os.environ['CLAUDE_CODE_SAFE_MODE'] == '1'
+assert 'ANTHROPIC_API_KEY' not in os.environ and 'CLAUDE_CODE_OAUTH_TOKEN' not in os.environ
+if args == ['auth', 'status']:
+    print('{{"loggedIn":true,"authMethod":"claude.ai"}}')
+    sys.exit()
+assert '--bare' not in args and '--safe-mode' in args and '--restricted' in args
+assert '--no-session-persistence' in args
 assert args[args.index('--tools')+1] == ''
 assert args[args.index('--disallowedTools')+1] == '*'
 assert args[args.index('--model')+1] == 'sonnet'
 assert '--strict-mcp-config' in args and '--no-chrome' in args
-assert args[args.index('--setting-sources')+1] == 'user'
+assert args[args.index('--permission-mode')+1] == 'dontAsk'
 assert os.environ['CLAUDE_CODE_DISABLE_ARTIFACT'] == '1'
 assert not list(pathlib.Path.cwd().iterdir())
-assert os.environ['HOME'] != {str(self.cwd)!r}
-assert os.environ['ANTHROPIC_API_KEY'] == 'fixture'
+assert os.environ['HOME'] == {str(self.operator)!r}
 assert 'PRODUCTION_SECRET' not in os.environ and 'OPENROUTER_API_KEY' not in os.environ
 assert sys.stdin.read() == '{{"role":"reviewer"}}'
 sys.stdout.buffer.write({bytes(events(*CLAUDE))!r})
@@ -144,8 +153,11 @@ if '--version' in sys.argv:
     sys.exit()
 assert sys.argv[1:] == ['run','--format','json','--agent','ia-framework','--model','openrouter/example']
 assert not list(pathlib.Path.cwd().iterdir())
-assert os.environ['HOME'] != {str(self.cwd)!r}
-assert os.environ['OPENROUTER_API_KEY'] == 'fixture'
+assert os.environ['HOME'] != {str(self.operator)!r}
+assert os.environ['XDG_DATA_HOME'] == {str(self.native_data)!r}
+assert pathlib.Path(os.environ['OPENCODE_DB']).parent == pathlib.Path(os.environ['HOME'])
+assert 'OPENROUTER_API_KEY' not in os.environ
+assert os.environ['OPENCODE_PURE'] == 'true'
 assert 'ANTHROPIC_API_KEY' not in os.environ and 'OPENAI_API_KEY' not in os.environ
 assert 'PRODUCTION_SECRET' not in os.environ
 config = json.loads(os.environ['OPENCODE_CONFIG_CONTENT'])
@@ -178,8 +190,11 @@ import json, os, pathlib, sys
 if '--version' in sys.argv:
     print('2.6.7')
     sys.exit()
-assert sys.argv[1:] == ['run','--standalone','--format','json','--agent','ia-framework','--model','openrouter/example']
+assert sys.argv[1:] == ['run','--standalone','--archived','--format','json','--agent','ia-framework','--model','openrouter/example']
 assert 'OPENCODE_PERMISSION' not in os.environ and 'OPENCODE_CONFIG_CONTENT' not in os.environ
+assert os.environ['XDG_DATA_HOME'] == {str(self.native_data)!r}
+assert 'OPENCODE_DB' not in os.environ
+assert 'OPENROUTER_API_KEY' not in os.environ
 config = json.loads((pathlib.Path(os.environ['OPENCODE_CONFIG_DIR']) / 'opencode.json').read_text())
 deny = [{{'action': '*', 'resource': '*', 'effect': 'deny'}}]
 assert config['permissions'] == deny
@@ -217,9 +232,110 @@ sys.stdout.buffer.write({bytes(events(*OPEN))!r})
         ):
             with self.assertRaises(RuntimeError):
                 self.call(profile, model=model)
-        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": ""}):
-            with self.assertRaisesRegex(RuntimeError, "credential unavailable"):
+        (self.operator / ".claude").rmdir()
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "fixture"}):
+            with self.assertRaisesRegex(
+                cli_profiles.NativeLoginRequired, "native account directory"
+            ):
                 self.call("claude")
+        (self.native_data / "opencode").rmdir()
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "fixture"}):
+            with self.assertRaises(cli_profiles.NativeLoginRequired):
+                self.call("opencode")
+
+    def test_native_auth_status_failures_never_invoke_model(self):
+        for status in (
+            {"loggedIn": False, "authMethod": "none"},
+            {"loggedIn": True, "authMethod": "api_key"},
+            {"loggedIn": True, "authMethod": "api_key_helper"},
+            {"loggedIn": True, "authMethod": "claude.ai", "configDirectory": "/wrong"},
+        ):
+            self.executable(
+                "claude",
+                f"""
+import sys
+assert sys.argv[1:] == ['auth', 'status']
+print({json.dumps(status)!r})
+""",
+            )
+            with self.assertRaises(cli_profiles.NativeLoginRequired):
+                self.call("claude")
+        self.executable("claude", "import sys; sys.exit(1)")
+        with self.assertRaises(cli_profiles.NativeLoginRequired):
+            self.call("claude")
+
+    def test_native_auth_custom_paths_and_no_secret_passthrough(self):
+        config = self.operator / "custom-claude"
+        config.mkdir(mode=0o700)
+        data = self.operator / "custom-data"
+        (data / "opencode").mkdir(parents=True)
+        runtime = self.root / "runtime-claude"
+        runtime.mkdir()
+        with patch.dict(
+            os.environ,
+            {
+                "CLAUDE_CONFIG_DIR": str(config),
+                "XDG_DATA_HOME": str(data),
+                "ANTHROPIC_API_KEY": "fixture",
+                "OPENAI_API_KEY": "fixture",
+                "CLAUDE_CODE_OAUTH_TOKEN": "fixture",
+                "OPENCODE_API_KEY": "fixture",
+            },
+        ):
+            env = cli_profiles._environment("claude", runtime)
+            self.assertEqual(env["CLAUDE_CONFIG_DIR"], str(config))
+            self.assertEqual(env["HOME"], str(self.operator))
+            self.assertTrue(
+                not any(
+                    key in env
+                    for key in (
+                        "ANTHROPIC_API_KEY",
+                        "OPENAI_API_KEY",
+                        "CLAUDE_CODE_OAUTH_TOKEN",
+                        "OPENCODE_API_KEY",
+                    )
+                )
+            )
+            runtime = self.root / "runtime-opencode"
+            runtime.mkdir()
+            env = cli_profiles._environment("opencode", runtime)
+            self.assertEqual(env["XDG_DATA_HOME"], str(data))
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertNotIn("OPENCODE_API_KEY", env)
+            self.assertEqual(cli_profiles.validate_model("opencode", "opencode-go/example"), None)
+
+    def test_claude_observed_oauth_and_matching_profile(self):
+        config = str(self.operator / ".claude")
+        env = {"CLAUDE_CONFIG_DIR": config}
+        for method in ("claudeAiOauth", "claude.ai", "oauth_token"):
+            status = {"loggedIn": True, "authMethod": method, "configDirectory": config}
+            cli_profiles._claude_auth_status(
+                self.cwd, env, lambda *args: json.dumps(status).encode()
+            )
+
+    def test_native_directory_rejects_group_writable_or_relative(self):
+        directory = self.operator / ".claude"
+        directory.chmod(0o770)
+        with self.assertRaises(cli_profiles.NativeLoginRequired):
+            cli_profiles._owned_directory(directory)
+        with self.assertRaises(cli_profiles.NativeLoginRequired):
+            cli_profiles._owned_directory("relative")
+
+    def test_opencode_v2_custom_database_and_in_memory_rejection(self):
+        runtime = self.root / "runtime-db"
+        runtime.mkdir()
+        env = cli_profiles._environment("opencode", runtime)
+        with patch.dict(os.environ, {"OPENCODE_DB": "custom.db"}):
+            command = cli_profiles._opencode_command("2.6.7", "openai/example", env, runtime)
+            self.assertIn("--standalone", command)
+            self.assertIn("--archived", command)
+            self.assertEqual(env["OPENCODE_DB"], str(self.native_data / "opencode/custom.db"))
+        other = self.root / "runtime-db-2"
+        other.mkdir()
+        env = cli_profiles._environment("opencode", other)
+        with patch.dict(os.environ, {"OPENCODE_DB": ":memory:"}):
+            with self.assertRaises(cli_profiles.NativeLoginRequired):
+                cli_profiles._opencode_command("2.6.7", "openai/example", env, other)
 
     def test_process_timeout_and_cancellation(self):
         self.executable("claude", "import time; time.sleep(20)")
