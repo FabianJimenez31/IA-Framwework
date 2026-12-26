@@ -1,7 +1,13 @@
 # Implementation Plan: Autonomous Execution & Behavioral Evaluation
 
 **Branch**: `feature/013-autonomous-execution`
-**Status**: Proposed for review; no implementation authorized by this draft alone.
+**Status**: Reference implementation under review. See [operator guide](../../docs/autonomy.md).
+
+## Implementation notes
+
+The approved manifest supplies the plan. The reference coordinator uses SQLite WAL, POSIX locks and dependency-ordered file snapshots. A temporary Git object store quarantines candidate changes through the security preflight. The coordinator accepts only bounded text files, then publishes a local review branch on explicit assembly. Execution adapters include a fixture, a file bridge for separately managed agents, and an experimental Codex CLI adapter. The standalone evaluator supports trusted 002 executable suites. No external runtime, automatic release or business integration is required to use the existing build harness.
+
+Two synthetic pilots each used two live workers and one independent reviewer via the file bridge. Five tasks completed in one attempt each, with eight deterministic checks and five subsequent functional assertions per pilot. The pilot environment shared one OS account. This verifies delegation and handoff, not isolation between mutually untrusted tenants. Direct Codex CLI startup was blocked by a read-only runtime home. External verifier authentication, hard provider limits and deployment approval remain operator responsibilities.
 **Spec**: [spec.md](spec.md)
 
 ## Architecture
