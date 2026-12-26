@@ -12,6 +12,10 @@ This document guides developers and AI assistants (Claude, GPT, Gemini, etc.) wo
 - `One Check, Once`: Every verification runs a single time, in the cheapest place that can catch the problem. Before pushing, run what your change touches (`make lanes` tells you which lanes those are), not the whole suite; CI runs the full suite of each touched lane once. Do not re-run locally what CI is about to run, and do not make CI run lanes the change did not touch.
 - `Coverage on New Code (80%)`: The Quality Gate requires 80% coverage on new or modified code. The margin is for lines not worth a test (defensive branches, purely visual changes), never for leaving new logic untested.
 
+## Optional autonomous execution
+
+Read [the operator guide](docs/autonomy.md) before dispatch. Use a trusted checkout, a reviewed manifest digest and a private state directory. Keep the worker, verifier and reviewer roles separate. Never execute generated code on the coordinator. A successful run can prepare a local candidate branch. It cannot grant release approval.
+
 ## Optional memory
 
 Engram is disabled by default. Do not require a memory session, daemon, quota,
@@ -23,15 +27,17 @@ Project settings do not change any host-managed memory policy. See README.md.
 
 ## 🛤️ CI Lanes
 
-Every PR also needs **Security Audit Gate** on its current revision, including docs-only
-changes. The table below lists additional lane work, not exemptions from that gate.
+The current workflow runs an incremental security preflight and records lane results.
+The separate final **Security Audit Gate** and SonarQube jobs were removed.
+Where the final decision is required below, its absence leaves approval pending.
+A preflight result or a local agent review cannot grant release approval.
 
 The pipeline validates and deploys only what a change touches. `scripts/harness/ci_lanes.py` classifies the changed files into the lanes declared in `scripts/harness/lanes.json`:
 
 | Change touches | CI runs | Deploy |
 |---|---|---|
-| Only the frontend lane | Frontend build + tests, Sonar | Frontend only |
-| Only the backend lane | Backend tests, Sonar | Backend only |
+| Only the frontend lane | Frontend build + tests and coverage | Frontend only |
+| Only the backend lane | Backend tests and coverage | Backend only |
 | Only `tests/` | The lane's tests | Nothing |
 | Only docs, specs or agent config | Conventions | Nothing |
 | The pipeline itself | Every lane | Nothing |

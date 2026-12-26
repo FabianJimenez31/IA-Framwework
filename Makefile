@@ -11,6 +11,7 @@ help:
 	@echo "======================================================================"
 	@echo "IA-Framework Developer CLI Commands:"
 	@echo "======================================================================"
+	@echo "  make task-plan, task-run, task-status, agent-eval   - See docs/autonomy.md"
 	@echo "  make init-harness   - Install Git hooks and initialize directory structure"
 	@echo "  make dev-check      - Run local pre-commit checks (simulate Git hooks)"
 	@echo "  make spec-new       - Interactively create a new spec-driven feature branch"
@@ -134,3 +135,27 @@ clean:
 	@chmod +x .claude/hooks/smart-cleanup.sh
 	@bash .claude/hooks/smart-cleanup.sh
 
+
+# Opt-in execution control plane. Export inputs as data, never parse a user command.
+.PHONY: task-plan task-submit task-run task-status task-dispatch task-pause task-resume task-cancel task-events task-assemble agent-eval
+task-plan task-submit task-run: export MANIFEST := $(value MANIFEST)
+task-plan task-submit task-run: export APPROVE := $(value APPROVE)
+task-status task-dispatch task-pause task-resume task-cancel task-events task-assemble: export RUN_ID := $(value RUN_ID)
+agent-eval: export SUITE := $(value SUITE)
+agent-eval: export OBSERVATIONS := $(value OBSERVATIONS)
+agent-eval: export CANDIDATE_SHA := $(value CANDIDATE_SHA)
+agent-eval: export POLICY_SHA := $(value POLICY_SHA)
+agent-eval: export BASELINE := $(value BASELINE)
+task-plan:
+	@python3 -m scripts.harness.autonomy plan "$$MANIFEST"
+
+task-submit task-run:
+	@python3 -m scripts.harness.autonomy $(@:task-%=%) "$$MANIFEST" --approve "$$APPROVE"
+
+task-status task-dispatch task-pause task-resume task-cancel task-events task-assemble:
+	@python3 -m scripts.harness.autonomy $(@:task-%=%) "$$RUN_ID"
+
+agent-eval:
+	@set -- --suite "$$SUITE" --observations "$$OBSERVATIONS" --candidate-sha "$$CANDIDATE_SHA" --policy-sha "$$POLICY_SHA"; \
+	if [ -n "$$BASELINE" ]; then set -- "$$@" --baseline "$$BASELINE"; fi; \
+	python3 -m scripts.harness.autonomy.eval_cli "$$@"

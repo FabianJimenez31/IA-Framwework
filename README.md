@@ -2,7 +2,7 @@
 
 **IA-Framework** is a turnkey boilerplate that implements a professional, rigorous, and automated development workflow. It combines **Specification-Driven Development (Spec-Kit)** with strict **Quality Gate Harnesses** (Git Hooks + GitHub Actions CI) to enforce high-quality standards and protect codebases from agent drift, code bloat, and regression.
 
-Perfect for modern engineering teams and developers paired with AI coding assistants (Claude Code, GPT, Gemini, etc.).
+[Autonomous execution and behavioral evaluations](docs/autonomy.md) are opt-in. Run an approved task graph with bounded parallel workers, recover interrupted tasks from SQLite and prepare a local branch for review. Start with the [five-task offline example](examples/autonomy/demo.py). No background service is installed.
 
 ---
 

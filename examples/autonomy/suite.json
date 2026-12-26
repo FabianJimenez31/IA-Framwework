@@ -1,0 +1,12 @@
+{
+  "version": "v1",
+  "trials": 1,
+  "cases": [
+    {
+      "id": "build",
+      "outcome": "ok",
+      "allowed_tools": [],
+      "critical": true
+    }
+  ]
+}
