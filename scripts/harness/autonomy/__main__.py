@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .candidates import Candidates, Rejected
 from .ledger import Ledger
-from .manifest import digest, identifier, policy_digest, read_json, validate
+from .manifest import digest, identifier, policy_digest, read_json, runtime, validate
 from .runner import Runner, public_status
 
 
@@ -56,7 +56,10 @@ def command(args, root):
         return Runner(root, state, rid).execute()
     report = public_status(db.status(rid))
     saved = db.manifest(rid)
-    if saved["profile"] == "bridge" or any("behavior" in t for t in saved["tasks"]):
+    if any(
+        "behavior" in t or any(runtime(saved, t, r)[0] == "bridge" for r in (False, True))
+        for t in saved["tasks"]
+    ):
         report["inbox"] = str(state / "inbox")
     return report
 
@@ -69,7 +72,15 @@ def main(argv=None):
         sub.add_argument("manifest", type=Path)
         if name != "plan":
             sub.add_argument("--approve", required=True, help="reviewed manifest digest")
-    for name in ("dispatch", "status", "events", "pause", "resume", "cancel", "assemble"):
+    for name in (
+        "dispatch",
+        "status",
+        "events",
+        "pause",
+        "resume",
+        "cancel",
+        "assemble",
+    ):
         options.add_parser(name).add_argument("id")
     args = parser.parse_args(argv)
     try:

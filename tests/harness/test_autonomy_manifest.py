@@ -103,6 +103,35 @@ class TestPolicy(unittest.TestCase):
                 )
             )
 
+    def test_runtime_matrix_is_reviewed_and_fixtures_never_mix(self):
+        from scripts.harness.autonomy.manifest import runtime
+
+        m = dict(plan(), profile="claude", model="sonnet")
+        t = m["tasks"][0]
+        t.update(reviewer_profile="opencode", reviewer_model="openrouter/example")
+        self.assertEqual(validate(m), ("job",))
+        self.assertEqual(runtime(m, t), ("claude", "sonnet"))
+        self.assertEqual(runtime(m, t, True), ("opencode", "openrouter/example"))
+        for bad in (
+            dict(m, model=None),
+            dict(m, profile="fake", model=None),
+            dict(m, tasks=[dict(t, reviewer_model="unknown/example")]),
+            dict(m, tasks=[dict(t, reviewer_profile="fake", reviewer_model=None)]),
+            dict(m, tasks=[dict(t, profile="codex", model="sonnet")]),
+            dict(m, tasks=[dict(t, profile="opencode", model=None)]),
+        ):
+            with self.assertRaises(ValueError):
+                validate(bad)
+        t.update(
+            profile="opencode",
+            model="openai/example",
+            reviewer_profile="claude",
+            reviewer_model="opus",
+        )
+        self.assertEqual(validate(m), ("job",))
+        self.assertEqual(runtime(m, t), ("opencode", "openai/example"))
+        self.assertEqual(runtime(m, t, True), ("claude", "opus"))
+
     def test_json_and_syntax(self):
         self.assertTrue(accepts({"kind": "json"}, '{"id":"a"}'))
         self.assertFalse(accepts({"kind": "json"}, '{"id":1,"id":2}'))
@@ -187,7 +216,13 @@ class TestCommands(unittest.TestCase):
             self.invoke("status", "pilot", code=2)
 
     def test_verified_behavior(self):
-        row = {"id": "response", "outcome": "ok", "tools": [], "completed": True, "trial": 1}
+        row = {
+            "id": "response",
+            "outcome": "ok",
+            "tools": [],
+            "completed": True,
+            "trial": 1,
+        }
         policy = {
             "suite": {
                 "version": "v1",
@@ -199,7 +234,10 @@ class TestCommands(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate(self.data)
         policy["baseline"] = [row]
-        for name, outcome, expected in [("ok", "ok", "SUCCEEDED"), ("bad", "error", "FAILED")]:
+        for name, outcome, expected in [
+            ("ok", "ok", "SUCCEEDED"),
+            ("bad", "error", "FAILED"),
+        ]:
             self.data["id"] = name
             self.manifest.write_text(json.dumps(self.data))
             pin = self.invoke("plan", self.manifest)["approval"]

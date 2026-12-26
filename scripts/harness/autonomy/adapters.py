@@ -19,6 +19,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Callable
 
+from . import cli_profiles
+
 _MAX_BYTES = 8 * 1024 * 1024
 
 
@@ -43,7 +45,10 @@ def _fake(cwd: Path, prompt: str, readonly: bool) -> dict:
             os.close(parent)
             parent = child
         fd = os.open(
-            parts[-1], os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent
+            parts[-1],
+            os.O_CREAT | os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=parent,
         )
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(goal + "\n")
@@ -133,18 +138,17 @@ def _check(deadline: float, cancelled: Callable[[], bool]) -> None:
         raise RuntimeError("adapter timeout")
 
 
-def _codex(
-    cwd: Path, prompt: str, readonly: bool, deadline: float, cancelled: Callable[[], bool]
-) -> dict:
+def _execute(command, cwd, env, prompt, deadline, cancelled):
+    _check(deadline, cancelled)
     output = bytearray()
     # An anonymous file avoids blocking on a child which stops reading stdin.
     with tempfile.TemporaryFile() as source, selectors.DefaultSelector() as selector:
         source.write(prompt.encode())
         source.seek(0)
         process = subprocess.Popen(
-            _command(cwd, readonly),
+            command,
             cwd=cwd,
-            env=_environment(),
+            env=env,
             stdin=source,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -160,19 +164,25 @@ def _codex(
                         break
                     output.extend(chunk)
                     if len(output) > _MAX_BYTES:
-                        raise RuntimeError("Codex response exceeds limit")
+                        raise RuntimeError("CLI response exceeds limit")
             while process.poll() is None:
                 _check(deadline, cancelled)
                 time.sleep(0.03)
             if process.returncode:
-                raise RuntimeError(f"Codex exited with status {process.returncode}")
+                raise RuntimeError(f"CLI exited with status {process.returncode}")
         finally:
             # Include child commands still holding stdout after CLI termination.
             with suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.stdout.close()
             process.wait()
-    return _receipt(output)
+    return output
+
+
+def _codex(cwd, prompt, readonly, deadline, cancelled):
+    return _receipt(
+        _execute(_command(cwd, readonly), cwd, _environment(), prompt, deadline, cancelled)
+    )
 
 
 def run(
@@ -183,19 +193,32 @@ def run(
     timeout: float,
     readonly: bool,
     cancelled: Callable[[], bool],
+    model: str | None = None,
 ) -> dict:
     """Submit a fresh task or isolated review. Never switch adapters on failure."""
-    if profile not in ("codex", "fake") or not math.isfinite(timeout) or timeout <= 0:
+    if (
+        profile not in ("codex", "fake", *cli_profiles.HEADLESS)
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
         raise RuntimeError("unsupported profile or invalid timeout")
     deadline = time.monotonic() + timeout
     _check(deadline, cancelled)
     try:
         root = Path(cwd).resolve(strict=True)
+        cli_profiles.validate_model(profile, model)
         if profile == "fake":
             result = _fake(root, prompt, readonly)
+        elif profile in cli_profiles.HEADLESS:
+            result = cli_profiles.invoke(
+                profile,
+                model,
+                prompt,
+                lambda cmd, work, env, data: _execute(cmd, work, env, data, deadline, cancelled),
+            )
         else:
             result = _codex(root, prompt, readonly, deadline, cancelled)
-    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
         raise RuntimeError("adapter unavailable or invalid protocol") from None
     _check(deadline, cancelled)
     return result
